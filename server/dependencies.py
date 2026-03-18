@@ -37,7 +37,7 @@ async def get_current_user(
         raise credentials_exception
 
     user = await db.fetchrow(
-        "SELECT id, email, city, country, created_at FROM users WHERE id = $1",
+        "SELECT id, email, name, age, gender, city, country, created_at FROM users WHERE id = $1",
         user_id,
     )
     if user is None:
@@ -60,28 +60,36 @@ async def optional_current_user(
         return None
 
     token = auth_header.removeprefix("Bearer ").strip()
+    return await decode_token_optional(token)
+
+
+async def decode_token_optional(token: str | None) -> dict | None:
+    """
+    Decodes a JWT token string directly (not from request headers).
+    Used by WebSocket endpoints which cannot use Depends(oauth2_scheme).
+    Returns user dict if valid, None if missing/invalid/expired.
+    Never raises — always returns None on any failure.
+    """
     if not token:
         return None
-
     try:
+        from jose import jwt
+        from services.database import get_pool
         payload = jwt.decode(
             token,
             settings.JWT_SECRET_KEY,
-            algorithms=[settings.JWT_ALGORITHM],
+            algorithms=[settings.JWT_ALGORITHM]
         )
-        user_id: str | None = payload.get("sub")
-        if user_id is None:
+        user_id = payload.get("sub")
+        if not user_id:
             return None
-    except JWTError:
-        return None
-
-    try:
-        user = await db.fetchrow(
-            "SELECT id, email, city, country, created_at FROM users WHERE id = $1",
-            user_id,
-        )
-        if user is None:
-            return None
-        return dict(user)
+        pool = await get_pool()
+        async with pool.acquire() as conn:
+            user = await conn.fetchrow(
+                "SELECT id, email, name, age, gender, city, country FROM users WHERE id = $1",
+                user_id
+            )
+        return dict(user) if user else None
     except Exception:
         return None
+

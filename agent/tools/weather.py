@@ -3,7 +3,7 @@ from services.openweather import fetch_weather
 
 async def get_weather(location: str) -> dict:
     """
-    Fetches current weather for a given city or location.
+    Fetches current weather for a given city.
     Returns temperature in Celsius, humidity percentage, weather
     description, and a condition tag (hot/cold/humid/rainy/mild).
     Always call this once the user provides their location.

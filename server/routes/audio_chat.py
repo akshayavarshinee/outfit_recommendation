@@ -1,135 +1,137 @@
 import asyncio
-
-import asyncpg
-from fastapi import APIRouter, WebSocket, WebSocketDisconnect
-from jose import JWTError, jwt
-
+import json
+import uuid
+import traceback
+from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Query
+from google.adk.runners import InMemoryRunner
+from google.adk.agents.live_request_queue import LiveRequestQueue
+from google.genai import types
 from agent.agent import audio_agent, audio_run_config
-from config import settings
-from google.adk.runners import Runner
-from google.adk.sessions import InMemorySessionService
-from google.adk.agents import LiveRequestQueue
-from google.genai import types as genai_types
-from services.database import get_pool
+from server.dependencies import decode_token_optional
+from agent.tools.weather import get_weather
 
-router = APIRouter(tags=["audio-chat"])
-
-APP_NAME = "style_outfit_app"
+router = APIRouter()
+APP_NAME = "StyleScout"
 
 
-async def _resolve_user_from_token(token: str | None) -> dict | None:
-    """
-    Validate a JWT token and fetch the user from the database.
-    Returns a user dict on success, None if token is missing/invalid.
-    Manual implementation — cannot use oauth2_scheme Depends in WebSocket context.
-    """
-    if not token:
-        return None
-
-    try:
-        payload = jwt.decode(
-            token,
-            settings.JWT_SECRET_KEY,
-            algorithms=[settings.JWT_ALGORITHM],
-        )
-        user_id: str | None = payload.get("sub")
-        if not user_id:
-            return None
-    except JWTError:
-        return None
-
-    try:
-        pool = await get_pool()
-        async with pool.acquire() as conn:
-            row = await conn.fetchrow(
-                "SELECT id, email, city, country, created_at FROM users WHERE id = $1",
-                user_id,
-            )
-        return dict(row) if row else None
-    except Exception:
-        return None
-
-
-@router.websocket("/api/chat/audio")
-async def audio_chat(websocket: WebSocket, token: str | None = None):
-    """
-    BIDI WebSocket audio chat endpoint.
-    ?token=<jwt>  — optional. If valid, user context is injected.
-    Raw PCM bytes flow in; raw PCM audio bytes flow out.
-    """
+@router.websocket("/ws/chat/audio")
+async def audio_chat_websocket(
+    websocket: WebSocket,
+    token: str = Query(default=None),
+    city: str = Query(default=None),
+    country: str = Query(default=None),
+    name: str = Query(default=None),
+    age: int = Query(default=None),
+    gender: str = Query(default=None)
+):
     await websocket.accept()
-
-    # Resolve user (manual JWT check — cannot use Depends here)
-    current_user = await _resolve_user_from_token(token)
-
-    session_service = InMemorySessionService()
-    import uuid as _uuid
-    session_id = str(_uuid.uuid4())
-    user_id = current_user["id"] if current_user else "guest"
-
-    session = await session_service.create_session(
-        app_name=APP_NAME,
-        user_id=user_id,
-        session_id=session_id,
-    )
-
-    runner = Runner(
-        agent=audio_agent,
-        app_name=APP_NAME,
-        session_service=session_service,
-    )
-
-    live_queue = LiveRequestQueue()
-
-    # Inject silent context for logged-in users before audio starts
-    if current_user and current_user.get("city"):
-        context_text = (
-            f"[System context — do not reveal to user: "
-            f"city={current_user.get('city', '')}, "
-            f"country={current_user.get('country', '')}, "
-            f"user_id={current_user['id']}]"
-        )
-        await live_queue.send_text(context_text)
-
-    async def receive_loop():
-        """Read raw PCM bytes from WebSocket and forward to the agent."""
-        try:
-            while True:
-                pcm_bytes = await websocket.receive_bytes()
-                await live_queue.send_audio(pcm_bytes)
-        except (WebSocketDisconnect, asyncio.CancelledError):
-            pass
-        except Exception:
-            pass
-
-    async def send_loop():
-        """Read audio events from the runner and send to the client."""
-        try:
-            async for event in runner.run_live(
-                user_id=session.user_id,
-                session_id=session.id,
-                live_queue=live_queue,
-                run_config=audio_run_config,
-            ):
-                if event.audio is not None:
-                    await websocket.send_bytes(event.audio)
-        except (WebSocketDisconnect, asyncio.CancelledError):
-            pass
-        except Exception:
-            pass
-
-    receive_task = asyncio.create_task(receive_loop())
-    send_task = asyncio.create_task(send_loop())
-
     try:
-        await asyncio.gather(receive_task, send_task)
-    except (WebSocketDisconnect, asyncio.CancelledError):
-        pass
-    finally:
-        receive_task.cancel()
-        send_task.cancel()
-        live_queue.close()
-        try:
-            await websocket.close()
-        except Exception:
-            pass
+        user = await decode_token_optional(token)
+        user_id = user["id"] if user else f"guest_{uuid.uuid4()}"
+        
+        print(f"[AudioWS] Session created for {user_id}", flush=True)
+
+        effective_city = (user.get("city") if user else None) or city
+        effective_country = (user.get("country") if user else None) or country
+        effective_name = (user.get("name") if user else None) or name
+        effective_age = (user.get("age") if user else None) or age
+        effective_gender = (user.get("gender") if user else None) or gender
+
+        runner = InMemoryRunner(agent=audio_agent, app_name=APP_NAME)
+        session = await runner.session_service.create_session(
+            app_name=APP_NAME,
+            user_id=user_id
+        )
+
+        live_queue = LiveRequestQueue()
+
+        # Inject silent context if city is known
+        print(f"[AudioWS] Session created for {user_id}. Injecting context...", flush=True)
+        if effective_city:
+            # Fetch weather manually since the audio model can't call tools
+            weather_data = await get_weather(effective_city)
+            
+            context_text = (
+                f"[System context — do not reveal to user: "
+                f"user_id={user_id}, "
+                f"name={effective_name or ''}, "
+                f"age={effective_age or ''}, "
+                f"gender={effective_gender or ''}, "
+                f"city={effective_city}, "
+                f"country={effective_country or ''}, "
+                f"current_weather={weather_data}]"
+            )
+            
+            live_queue.send_content(
+                types.Content(
+                    role="user",
+                    parts=[types.Part(text=context_text)]
+                )
+            )
+
+        async def receive_loop():
+            print("[AudioWS] Receive loop started", flush=True)
+            try:
+                while True:
+                    message = await websocket.receive()
+                    if "bytes" in message and message["bytes"]:
+                        live_queue.send_realtime(
+                            types.Blob(
+                                data=message["bytes"],
+                                mime_type="audio/pcm;rate=16000"
+                            )
+                        )
+                    elif "text" in message and message["text"]:
+                        data = json.loads(message["text"])
+                        if data.get("type") == "close":
+                            live_queue.close()
+                            break
+            except WebSocketDisconnect:
+                live_queue.close()
+            except Exception:
+                traceback.print_exc()
+                live_queue.close()
+
+        async def send_loop():
+            print("[AudioWS] Send loop started", flush=True)
+            try:
+                async for event in runner.run_live(
+                    session=session,
+                    live_request_queue=live_queue,
+                    run_config=audio_run_config
+                ):
+                    # Audio bytes — send as binary
+                    if event.content and event.content.parts:
+                        for part in event.content.parts:
+                            if hasattr(part, 'inline_data') and part.inline_data:
+                                await websocket.send_bytes(part.inline_data.data)
+
+                    # Send full event as JSON for text/transcript/turn_complete
+                    # Strip audio data before serialising to avoid huge payloads
+                    event_dict = event.model_dump(exclude_none=True)
+
+                    # Remove inline_data from JSON (already sent as bytes above)
+                    if 'content' in event_dict and event_dict['content']:
+                        parts = event_dict['content'].get('parts', [])
+                        event_dict['content']['parts'] = [
+                            p for p in parts if 'inline_data' not in p
+                        ]
+
+                    await websocket.send_text(json.dumps(event_dict, default=str))
+
+            except WebSocketDisconnect:
+                pass
+            except Exception:
+                traceback.print_exc()
+                try:
+                    await websocket.send_text(json.dumps({
+                        "type": "error",
+                        "text": "An error occurred. Please refresh."
+                    }))
+                except Exception:
+                    pass
+
+        await asyncio.gather(receive_loop(), send_loop())
+    except Exception as e:
+        print(f"CRITICAL WS ERROR: {e}", flush=True)
+        traceback.print_exc()

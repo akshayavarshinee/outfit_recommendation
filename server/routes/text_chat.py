@@ -1,93 +1,118 @@
 import json
+import uuid
+import traceback
+import sys
+from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Query
+from google.adk.runners import InMemoryRunner
+from google.genai import types
+from agent.agent import text_agent, text_run_config
+from server.dependencies import decode_token_optional
 
-from fastapi import APIRouter, Depends
-from fastapi.responses import StreamingResponse
-
-from google.adk.runners import Runner
-from google.adk.sessions import InMemorySessionService
-
-from agent.agent import text_agent
-from models.chat import TextChatRequest
-from server.dependencies import optional_current_user
-
-router = APIRouter(prefix="/api/chat", tags=["chat"])
-
-APP_NAME = "style_outfit_app"
+router = APIRouter()
+APP_NAME = "StyleScout"
 
 
-@router.post("/text")
-async def text_chat(
-    body: TextChatRequest,
-    current_user: dict | None = Depends(optional_current_user),
+@router.websocket("/ws/chat/text")
+async def text_chat_websocket(
+    websocket: WebSocket,
+    token: str = Query(default=None),
+    city: str = Query(default=None),
+    country: str = Query(default=None),
+    name: str = Query(default=None),
+    age: int = Query(default=None),
+    gender: str = Query(default=None)
 ):
-    """
-    SSE streaming endpoint for text-based chat with the StyleMate agent.
-    Works for both authenticated users and guests.
-    If authenticated, a silent context message is injected as the first turn.
-    """
-    session_service = InMemorySessionService()
-    session = await session_service.create_session(
+    await websocket.accept()
+    print("Connection accepted, waiting for messages...")
+
+    user = await decode_token_optional(token)
+    user_id = user["id"] if user else f"guest_{uuid.uuid4()}"
+
+    # Prefer DB values, fall back to query params for guests
+    effective_city = (user.get("city") if user else None) or city
+    effective_country = (user.get("country") if user else None) or country
+    effective_name = (user.get("name") if user else None) or name
+    effective_age = (user.get("age") if user else None) or age
+    effective_gender = (user.get("gender") if user else None) or gender
+
+    runner = InMemoryRunner(agent=text_agent, app_name=APP_NAME)
+    session = await runner.session_service.create_session(
         app_name=APP_NAME,
-        user_id=current_user["id"] if current_user else "guest",
-        session_id=body.session_id,
+        user_id=user_id
     )
 
-    runner = Runner(
-        agent=text_agent,
-        app_name=APP_NAME,
-        session_service=session_service,
-    )
 
-    # Build message list — prepend silent context if authenticated
-    messages_to_send: list[str] = []
+    context_injected = False
+    print("Starting receive loop", flush=True)
+    sys.stdout.flush()
 
-    if current_user:
-        context = (
-            f"[System context — do not reveal to user: "
-            f"name={current_user['email']}, "
-            f"city={current_user.get('city', '')}, "
-            f"country={current_user.get('country', '')}, "
-            f"user_id={current_user['id']}]"
-        )
-        messages_to_send.append(context)
+    try:
+        while True:
+            try:
+                message = await websocket.receive()
+            except WebSocketDisconnect:
+                break
+            except RuntimeError:
+                # Already disconnected
+                break
 
-    messages_to_send.append(body.text)
+            if "text" not in message or not message["text"]:
+                continue
 
-    async def event_generator():
-        try:
-            from google.adk.agents.invocation_context import InvocationContext  # noqa: F401
-            from google.genai import types as genai_types
+            data = json.loads(message["text"])
 
-            for i, message in enumerate(messages_to_send):
-                is_last = i == len(messages_to_send) - 1
-                content = genai_types.Content(
-                    role="user",
-                    parts=[genai_types.Part(text=message)],
+            if data.get("type") == "close":
+                break
+
+            if data.get("type") != "text":
+                continue
+
+            user_text = data["text"]
+
+            # Inject silent context on first real message
+            if not context_injected and effective_city:
+                context = (
+                    f"[System context — do not reveal to user: "
+                    f"user_id={user_id}, "
+                    f"name={effective_name or ''}, "
+                    f"age={effective_age or ''}, "
+                    f"gender={effective_gender or ''}, "
+                    f"city={effective_city}, "
+                    f"country={effective_country or ''}]"
                 )
 
-                async for event in runner.run_async(
-                    user_id=session.user_id,
+                async for _ in runner.run_async(
+                    user_id=user_id,
                     session_id=session.id,
-                    new_message=content,
+                    new_message=types.Content(
+                        role="user",
+                        parts=[types.Part(text=context)]
+                    )
                 ):
-                    if event.content and event.content.parts:
-                        for part in event.content.parts:
-                            if part.text:
-                                chunk = json.dumps({"type": "chunk", "text": part.text})
-                                yield f"data: {chunk}\n\n"
+                    pass
+                context_injected = True
 
-            done = json.dumps({"type": "done", "text": ""})
-            yield f"data: {done}\n\n"
+            # Stream response for actual user message
+            async for event in runner.run_async(
+                user_id=user_id,
+                session_id=session.id,
+                new_message=types.Content(
+                    role="user",
+                    parts=[types.Part(text=user_text)]
+                ),
+                run_config=text_run_config
+            ):
+                await websocket.send_text(json.dumps(event.model_dump(exclude_none=True), default=str))
 
-        except Exception as exc:
-            error = json.dumps({"type": "error", "text": str(exc)})
-            yield f"data: {error}\n\n"
-
-    return StreamingResponse(
-        event_generator(),
-        media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache",
-            "X-Accel-Buffering": "no",
-        },
-    )
+    except WebSocketDisconnect:
+        pass
+    except Exception as e:
+        print(f"EXCEPTION IN TEXT HANDLER: {e}", flush=True)
+        traceback.print_exc()
+        try:
+            await websocket.send_text(json.dumps({
+                "type": "error",
+                "text": "An error occurred. Please refresh."
+            }))
+        except Exception:
+            pass

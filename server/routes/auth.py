@@ -41,13 +41,16 @@ async def register(
     try:
         row = await db.fetchrow(
             """
-            INSERT INTO users (id, email, password, city, country)
-            VALUES ($1, $2, $3, $4, $5)
-            RETURNING id, email, city, country, created_at
+            INSERT INTO users (id, email, password, name, age, gender, city, country)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+            RETURNING id, email, name, age, gender, city, country, created_at
             """,
             user_id,
             body.email,
             hashed,
+            body.name,
+            body.age,
+            body.gender,
             body.city,
             body.country,
         )
@@ -74,7 +77,7 @@ async def login(
     """Authenticate a user. Returns a JWT and user object on success."""
     # Fetch by email — include password for verification only
     row = await db.fetchrow(
-        "SELECT id, email, password, city, country, created_at FROM users WHERE email = $1",
+        "SELECT id, email, password, name, age, gender, city, country, created_at FROM users WHERE email = $1",
         body.email,
     )
 
@@ -94,6 +97,9 @@ async def login(
     user_data = {
         "id": row["id"],
         "email": row["email"],
+        "name": row["name"],
+        "age": row["age"],
+        "gender": row["gender"],
         "city": row["city"],
         "country": row["country"],
         "created_at": row["created_at"],

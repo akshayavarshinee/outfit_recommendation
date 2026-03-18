@@ -2,13 +2,14 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from server.middleware.cors import setup_cors
 from server.routes import auth, users, wardrobe, text_chat, audio_chat
 from services.database import create_pool, init_db, set_pool
-
+from dotenv import load_dotenv
+load_dotenv()  # ← must happen BEFORE any agent or google.genai imports
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -56,6 +57,7 @@ app.include_router(text_chat.router)
 app.include_router(audio_chat.router)
 
 
+
 @app.get("/health", tags=["system"])
 async def health_check(request: Request):
     """
@@ -70,6 +72,27 @@ async def health_check(request: Request):
         db_status = f"error: {exc}"
 
     return {"status": "ok", "db": db_status}
+
+
+@app.get("/{full_path:path}")
+async def serve_spa(request: Request, full_path: str):
+    """
+    Catch-all route to serve the SPA (React) frontend.
+    Returns the frontend/index.html for any path that isn't matched by
+    previous API or static file routes.
+    """
+    # Skip if the path looks like an API attempt that missed
+    if full_path.startswith("api/") or full_path.startswith("ws/"):
+        return JSONResponse(status_code=404, content={"detail": "Not Found"})
+
+    index_path = Path(__file__).parent.parent / "frontend" / "index.html"
+    if index_path.exists():
+        return FileResponse(index_path)
+    
+    return JSONResponse(
+        status_code=404,
+        content={"detail": "Frontend assets not found. Build the frontend or use the dev server."}
+    )
 
 
 @app.exception_handler(Exception)

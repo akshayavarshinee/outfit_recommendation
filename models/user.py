@@ -6,6 +6,9 @@ from datetime import datetime
 class UserCreate(BaseModel):
     email: EmailStr
     password: str
+    name: Optional[str] = None
+    age: Optional[int] = None
+    gender: Optional[str] = None
     city: Optional[str] = None
     country: Optional[str] = None
 
@@ -20,6 +23,9 @@ class UserCreate(BaseModel):
 class UserResponse(BaseModel):
     id: str
     email: str
+    name: Optional[str] = None
+    age: Optional[int] = None
+    gender: Optional[str] = None
     city: Optional[str] = None
     country: Optional[str] = None
     created_at: datetime
@@ -29,8 +35,12 @@ class UserResponse(BaseModel):
 
 
 class UserUpdate(BaseModel):
+    name: Optional[str] = None
+    age: Optional[int] = None
+    gender: Optional[str] = None
     city: Optional[str] = None
     country: Optional[str] = None
+
 
 
 class LoginRequest(BaseModel):

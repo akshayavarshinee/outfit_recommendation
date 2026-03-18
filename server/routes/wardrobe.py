@@ -1,7 +1,5 @@
 import json
 import uuid
-import asyncio
-import logging
 from pathlib import PurePosixPath
 
 import asyncpg
@@ -17,7 +15,6 @@ from services.database import get_db
 from services.storage import delete_image, upload_image
 
 router = APIRouter(prefix="/api/wardrobe", tags=["wardrobe"])
-logger = logging.getLogger(__name__)
 
 _ALLOWED_CONTENT_TYPES = {"image/jpeg", "image/png", "image/webp", "image/gif"}
 
@@ -26,10 +23,9 @@ async def _analyze_image_with_gemini(image_bytes: bytes, mime_type: str) -> dict
     """
     Use Gemini Vision to extract clothing attributes from image bytes.
     Returns a dict with colour, material, breathability, weather_suitability.
-    Logs and returns an empty dict on any failure so the item is still saved.
+    Falls back to empty strings on any failure.
     """
     _FALLBACK: dict = {}
-
     prompt = (
         "You are a clothing analysis AI. Analyze this clothing item image. "
         "Return ONLY a valid JSON object with exactly these four keys:\n"
@@ -40,46 +36,23 @@ async def _analyze_image_with_gemini(image_bytes: bytes, mime_type: str) -> dict
         "Return ONLY valid JSON. No preamble, no explanation, no markdown fences."
     )
 
-    def _call_gemini() -> str:
-        """
-        Synchronous Gemini SDK call.
-        Must run in a thread via asyncio.to_thread() — the google-genai
-        sync client blocks, and calling it directly in an async function
-        will stall the entire event loop.
-        """
+    try:
         client = genai.Client(api_key=settings.GOOGLE_API_KEY)
-        # Correct multimodal format: one Content with two Parts — image first, then text
         response = client.models.generate_content(
             model="gemini-2.5-flash-lite",
             contents=[
-                genai_types.Content(
-                    role="user",
-                    parts=[
-                        genai_types.Part.from_bytes(data=image_bytes, mime_type=mime_type),
-                        genai_types.Part.from_text(text=prompt),
-                    ],
-                )
+                genai_types.Part.from_bytes(data=image_bytes, mime_type=mime_type),
+                prompt,
             ],
         )
-        return response.text
-
-    try:
-        raw: str = await asyncio.to_thread(_call_gemini)
-        raw = raw.strip()
-
-        # Strip markdown code fences if the model wraps its response
+        raw = response.text.strip()
         if raw.startswith("```"):
             raw = raw.split("```")[1]
             if raw.startswith("json"):
                 raw = raw[4:]
             raw = raw.strip()
-
-        result = json.loads(raw)
-        logger.info("Gemini Vision extracted: %s", result)
-        return result
-
-    except Exception as exc:
-        logger.warning("Gemini Vision analysis failed: %s", exc, exc_info=True)
+        return json.loads(raw)
+    except Exception:
         return _FALLBACK
 
 

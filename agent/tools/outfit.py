@@ -1,3 +1,5 @@
+from typing import Optional
+
 _OUTFIT_CONTEXT: dict[str, dict[str, str]] = {
     "hot": {
         "fabrics": "lightweight linen, cotton, or moisture-wicking fabrics",
@@ -46,7 +48,7 @@ _STYLE_OVERRIDES: dict[str, str] = {
 
 async def suggest_outfit(
     condition: str,
-    description: str,
+    description: Optional[str] | None,
     temperature: float,
     humidity: int,
     style_preference: str = "casual",
@@ -88,3 +90,4 @@ async def suggest_outfit(
         f"Use this grounding information to suggest 3–4 specific, vivid outfit combinations. "
         f"Be concrete — name garment types, colours, and fabrics. Make it feel personal and exciting."
     )
+

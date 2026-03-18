@@ -45,8 +45,9 @@ async def update_me(
     query = (
         f"UPDATE users SET {', '.join(set_clauses)} "
         f"WHERE id = ${where_idx} "
-        f"RETURNING id, email, city, country, created_at"
+        f"RETURNING id, email, name, age, gender, city, country, created_at"
     )
+
 
     row = await db.fetchrow(query, *values)
     if row is None:

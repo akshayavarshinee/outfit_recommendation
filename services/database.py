@@ -38,12 +38,20 @@ async def init_db(pool: asyncpg.Pool) -> None:
                 id          TEXT PRIMARY KEY,
                 email       TEXT UNIQUE NOT NULL,
                 password    TEXT NOT NULL,
+                name        TEXT,
+                age         INTEGER,
+                gender      TEXT,
                 city        TEXT,
                 country     TEXT,
                 created_at  TIMESTAMPTZ DEFAULT NOW()
             );
             """
         )
+        # Migrations for existing DBs
+        await conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS name TEXT")
+        await conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS age INTEGER")
+        await conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS gender TEXT")
+
         await conn.execute(
             """
             CREATE TABLE IF NOT EXISTS wardrobe (
