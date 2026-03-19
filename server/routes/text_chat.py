@@ -2,10 +2,11 @@ import json
 import uuid
 import traceback
 import sys
+import re
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Query
 from google.adk.runners import InMemoryRunner
 from google.genai import types
-from agent.text_agent.agent import text_agent, text_run_config
+from agent.text_agent.agent import text_agent
 from server.dependencies import decode_token_optional
 
 router = APIRouter()
@@ -23,12 +24,11 @@ async def text_chat_websocket(
     gender: str = Query(default=None)
 ):
     await websocket.accept()
-    print("Connection accepted, waiting for messages...")
+    print("Connection accepted", flush=True)
 
     user = await decode_token_optional(token)
     user_id = user["id"] if user else f"guest_{uuid.uuid4()}"
 
-    # Prefer DB values, fall back to query params for guests
     effective_city = (user.get("city") if user else None) or city
     effective_country = (user.get("country") if user else None) or country
     effective_name = (user.get("name") if user else None) or name
@@ -41,10 +41,7 @@ async def text_chat_websocket(
         user_id=user_id
     )
 
-
     context_injected = False
-    print("Starting receive loop", flush=True)
-    sys.stdout.flush()
 
     try:
         while True:
@@ -53,7 +50,6 @@ async def text_chat_websocket(
             except WebSocketDisconnect:
                 break
             except RuntimeError:
-                # Already disconnected
                 break
 
             if "text" not in message or not message["text"]:
@@ -63,24 +59,23 @@ async def text_chat_websocket(
 
             if data.get("type") == "close":
                 break
-
             if data.get("type") != "text":
                 continue
 
             user_text = data["text"]
+            print(f"[TextWS] Received: {user_text[:60]}", flush=True)
 
-            # Inject silent context on first real message
-            if not context_injected and effective_city:
+            # Inject silent context on first message
+            if not context_injected:
                 context = (
                     f"[System context — do not reveal to user: "
                     f"user_id={user_id}, "
                     f"name={effective_name or ''}, "
                     f"age={effective_age or ''}, "
                     f"gender={effective_gender or ''}, "
-                    f"city={effective_city}, "
+                    f"city={effective_city or ''}, "
                     f"country={effective_country or ''}]"
                 )
-
                 async for _ in runner.run_async(
                     user_id=user_id,
                     session_id=session.id,
@@ -92,22 +87,48 @@ async def text_chat_websocket(
                     pass
                 context_injected = True
 
-            # Stream response for actual user message
+            # Stream response
+            full_text = ""
             async for event in runner.run_async(
                 user_id=user_id,
                 session_id=session.id,
                 new_message=types.Content(
                     role="user",
                     parts=[types.Part(text=user_text)]
-                ),
-                run_config=text_run_config
+                )
             ):
-                await websocket.send_text(json.dumps(event.model_dump(exclude_none=True), default=str))
+                if event.content and event.content.parts:
+                    for part in event.content.parts:
+                        if part.text:
+                            full_text += part.text
+                            await websocket.send_text(json.dumps({
+                                "type": "text_chunk",
+                                "text": part.text
+                            }))
+
+                if event.is_final_response():
+                    # Extract any image URLs from the full response
+                    # and send them as a separate structured message
+                    urls = re.findall(
+                        r'https?://[^\s"\'<>\]\)]+\.(?:jpg|jpeg|png|webp|gif)(?:\?[^\s"\'<>\]\)]*)?',
+                        full_text,
+                        re.IGNORECASE
+                    )
+                    if urls:
+                        await websocket.send_text(json.dumps({
+                            "type": "image_urls",
+                            "urls": list(dict.fromkeys(urls))[:6]
+                        }))
+
+                    await websocket.send_text(json.dumps({
+                        "type": "turn_complete"
+                    }))
+                    break
 
     except WebSocketDisconnect:
         pass
     except Exception as e:
-        print(f"EXCEPTION IN TEXT HANDLER: {e}", flush=True)
+        print(f"EXCEPTION: {e}", flush=True)
         traceback.print_exc()
         try:
             await websocket.send_text(json.dumps({

@@ -26,7 +26,7 @@ TOOLS = [get_weather, suggest_outfit, get_user_wardrobe, search_clothing_images]
 # Text-based agent — uses standard Gemini 2.5 Flash
 text_agent = Agent(
     name="style_agent_text",
-    model="gemini-2.5-flash",   # standard model, NOT Live API
+    model="gemini-2.5-flash-lite",   # standard model, NOT Live API
     instruction=SYSTEM_PROMPT,
     tools=TOOLS
 )
