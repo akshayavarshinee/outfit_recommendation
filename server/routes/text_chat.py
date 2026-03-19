@@ -5,7 +5,7 @@ import sys
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Query
 from google.adk.runners import InMemoryRunner
 from google.genai import types
-from agent.agent import text_agent, text_run_config
+from agent.text_agent.agent import text_agent, text_run_config
 from server.dependencies import decode_token_optional
 
 router = APIRouter()

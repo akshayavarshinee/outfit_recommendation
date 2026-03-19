@@ -26,15 +26,30 @@ async def _analyze_image_with_gemini(image_bytes: bytes, mime_type: str) -> dict
     Falls back to empty strings on any failure.
     """
     _FALLBACK: dict = {}
-    prompt = (
-        "You are a clothing analysis AI. Analyze this clothing item image. "
-        "Return ONLY a valid JSON object with exactly these four keys:\n"
-        "  colour: primary colour(s) of the garment (string)\n"
-        "  material: fabric material (string, e.g. cotton, linen, denim)\n"
-        "  breathability: 'breathable' or 'non-breathable' (string)\n"
-        "  weather_suitability: one of 'hot', 'cold', 'humid', 'rainy', 'all' (string)\n"
-        "Return ONLY valid JSON. No preamble, no explanation, no markdown fences."
-    )
+    prompt = """
+        Analyze this clothing item image and return ONLY a JSON object, no other text.
+
+        Rules for weather_suitability:
+        - "hot": Only for very light items like tank tops, shorts, summer dresses, 
+        sleeveless tops, linen shirts
+        - "cold": Only for heavy items like coats, thick sweaters, winter jackets, 
+        thermal wear, heavy wool items
+        - "rainy": Only for waterproof items like raincoats, waterproof jackets
+        - "all": For versatile items that can be worn in multiple seasons — 
+        jeans, chinos, t-shirts, regular shirts, blouses, casual dresses, 
+        most trousers, and any item that is not specifically designed for 
+        extreme hot or cold weather
+
+        When in doubt, use "all". Most everyday clothing is "all".
+
+        Return this exact JSON:
+        {
+        "colour": "primary color of the item",
+        "material": "fabric type e.g. cotton, denim, polyester",
+        "breathability": "breathable or non-breathable",
+        "weather_suitability": "hot or cold or rainy or all"
+        }
+        """
 
     try:
         client = genai.Client(api_key=settings.GOOGLE_API_KEY)

@@ -45,6 +45,8 @@ _STYLE_OVERRIDES: dict[str, str] = {
     "traditional": "culturally rooted attire appropriate for the region and weather",
 }
 
+from google.adk.tools.tool_context import ToolContext
+
 
 async def suggest_outfit(
     condition: str,
@@ -52,6 +54,7 @@ async def suggest_outfit(
     temperature: float,
     humidity: int,
     style_preference: str = "casual",
+    tool_context: ToolContext = None,
 ) -> str:
     """
     Returns outfit suggestion context string based on weather conditions.

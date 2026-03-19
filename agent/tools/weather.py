@@ -1,7 +1,6 @@
 from services.openweather import fetch_weather
-
-
-async def get_weather(location: str) -> dict:
+from google.adk.tools.tool_context import ToolContext
+async def get_weather(location: str, tool_context: ToolContext = None) -> dict:
     """
     Fetches current weather for a given city.
     Returns temperature in Celsius, humidity percentage, weather

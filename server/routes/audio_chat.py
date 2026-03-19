@@ -4,14 +4,25 @@ import uuid
 import traceback
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Query
 from google.adk.runners import InMemoryRunner
+from google.adk.agents.run_config import RunConfig, StreamingMode
 from google.adk.agents.live_request_queue import LiveRequestQueue
 from google.genai import types
-from agent.agent import audio_agent, audio_run_config
+from agent.audio_agent.agent import audio_agent
 from server.dependencies import decode_token_optional
 from agent.tools.weather import get_weather
 
 router = APIRouter()
 APP_NAME = "StyleScout"
+
+# Run config for BIDI audio streaming with context window compression
+audio_run_config = RunConfig(
+    response_modalities=[types.Modality.AUDIO],
+    streaming_mode=StreamingMode.BIDI,
+    context_window_compression=types.ContextWindowCompressionConfig(
+        trigger_tokens=100000,
+        sliding_window=types.SlidingWindow(target_tokens=80000)
+    )
+)
 
 
 @router.websocket("/ws/chat/audio")
@@ -45,29 +56,37 @@ async def audio_chat_websocket(
 
         live_queue = LiveRequestQueue()
 
-        # Inject silent context if city is known
-        print(f"[AudioWS] Session created for {user_id}. Injecting context...", flush=True)
+        # Pre-fetch wardrobe and weather
+        print(f"[AudioWS] Session setup for {user_id}. Pre-fetching data...", flush=True)
+        from agent.tools.wardrobe import get_user_wardrobe
+        
+        wardrobe_items = []
+        if user and user_id:
+            wardrobe_items = await get_user_wardrobe(user_id)
+        
+        weather_data = {}
         if effective_city:
-            # Fetch weather manually since the audio model can't call tools
             weather_data = await get_weather(effective_city)
             
-            context_text = (
-                f"[System context — do not reveal to user: "
-                f"user_id={user_id}, "
-                f"name={effective_name or ''}, "
-                f"age={effective_age or ''}, "
-                f"gender={effective_gender or ''}, "
-                f"city={effective_city}, "
-                f"country={effective_country or ''}, "
-                f"current_weather={weather_data}]"
+        context_text = (
+            f"[System context — do not reveal to user: "
+            f"user_id={user_id}, "
+            f"name={effective_name or ''}, "
+            f"age={effective_age or ''}, "
+            f"gender={effective_gender or ''}, "
+            f"city={effective_city or ''}, "
+            f"country={effective_country or ''}, "
+            f"current_weather={weather_data}, "
+            f"wardrobe_items={wardrobe_items}]"
+        )
+        
+        live_queue.send_content(
+            types.Content(
+                role="user",
+                parts=[types.Part(text=context_text)]
             )
-            
-            live_queue.send_content(
-                types.Content(
-                    role="user",
-                    parts=[types.Part(text=context_text)]
-                )
-            )
+        )
+        print(f"[AudioWS] Context injected: city={effective_city}, items={len(wardrobe_items)}", flush=True)
 
         async def receive_loop():
             print("[AudioWS] Receive loop started", flush=True)

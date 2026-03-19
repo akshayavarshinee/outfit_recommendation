@@ -1,8 +1,9 @@
 import os
 import httpx
 from typing import List, Union
+from google.adk.tools.tool_context import ToolContext
 
-async def search_clothing_images(query: str) -> Union[List[str], str]:
+async def search_clothing_images(query: str, tool_context: ToolContext = None) -> Union[List[str], str]:
     """
     Search for clothing images using Serper.dev Image Search API.
     Call this to find visual examples of specific clothing items or outfits.
